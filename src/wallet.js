@@ -14,8 +14,8 @@ async function call(path, { method = 'GET', body } = {}) {
     headers: { 'content-type': 'application/json', ...(tok ? { authorization: 'Bearer ' + tok } : {}) },
     body: body ? JSON.stringify(body) : undefined,
   });
-  const d = await r.json().catch(() => ({}));
-  if (!r.ok) { const e = new Error(d.error || `wallet ${r.status}`); e.status = r.status; if (r.status === 423 && typeof d.until === 'string') e.until = d.until; throw e; }
+  const d = (await r.json().catch(() => null)) || {};
+  if (!r.ok) { const e = new Error((typeof d.error === 'string' && d.error) || `wallet ${r.status}`); e.status = r.status; if (r.status === 423 && typeof d.until === 'string') e.until = d.until; throw e; }
   return d;
 }
 

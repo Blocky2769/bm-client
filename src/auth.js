@@ -48,7 +48,8 @@ function persist() {
 
 // This device's BM device key (v1.19.0, S3): random, made once, kept in this browser and sent at every sign-in. A sign-in from a
 // key the BM ID has never used pauses cash-outs and payments to other people for 72 hours (the answer carries new_device_hold).
-// Storage blocked (private browsing) → no key, which the IdP treats as "app not updated": no hold.
+// Storage blocked (private browsing) → no key, which the IdP treats as "app not updated": no hold. The key belongs to this app's site, so
+// the IdP counts devices per app (NEW_DEVICE_SCOPE): a person's first sign-in to another BM app is not a new device.
 const DEVICE_LS = 'bm_device_key';
 export function deviceKey() {
   try {
@@ -300,7 +301,7 @@ export async function webauthnLogin(email) {
   const response = await startAuthentication({ optionsJSON: options });
   const res = await call('/auth/webauthn/login-verify', { email: email || undefined, app: bmConfig().app, response, challenge_id, device_key: deviceKey() });
   if (!(await signIn(res.access_token, res.refresh_token))) return SIGNED_OUT();
-  return { ok: true, claims: decodeJwt(access), user_id: res.user_id };
+  return { ok: true, claims: decodeJwt(access), user_id: res.user_id, ...held(res) };
 }
 // Passkeys are bound to blockchainmelanesia.com: a page on netlify.app (or another domain) cannot use them.
 export const passkeysAvailable = (host = typeof location !== 'undefined' ? location.hostname : '') =>
