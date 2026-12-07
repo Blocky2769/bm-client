@@ -46,6 +46,24 @@ function persist() {
   catch { /* ignore */ }
 }
 
+// This device's BM device key (v1.19.0, S3): random, made once, kept in this browser and sent at every sign-in. A sign-in from a
+// key the BM ID has never used pauses cash-outs and payments to other people for 72 hours (the answer carries new_device_hold).
+// Storage blocked (private browsing) → no key, which the IdP treats as "app not updated": no hold. The key belongs to this app's site, so
+// the IdP counts devices per app (NEW_DEVICE_SCOPE): a person's first sign-in to another BM app is not a new device.
+const DEVICE_LS = 'bm_device_key';
+export function deviceKey() {
+  try {
+    let k = localStorage.getItem(DEVICE_LS);
+    if (!k || !/^[A-Za-z0-9_-]{22,128}$/.test(k)) {
+      const b = new Uint8Array(24); crypto.getRandomValues(b);
+      k = btoa(String.fromCharCode(...b)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+      localStorage.setItem(DEVICE_LS, k);
+    }
+    return k;
+  } catch { return undefined; }
+}
+const held = res => (res && res.new_device_hold && typeof res.new_device_hold.until === 'string' ? { new_device_hold: { until: res.new_device_hold.until } } : {});
+
 function notify() { subs.forEach(cb => { try { cb(); } catch { /* ignore */ } }); }
 export function onAuthChange(cb) { subs.add(cb); return () => subs.delete(cb); }
 
@@ -123,9 +141,9 @@ async function signIn(acc, ref) {
 const SIGNED_OUT = () => ({ ok: false, error: 'signed_out' });
 
 export async function verifyOtp(phone, code) {
-  const res = await call('/auth/verify-otp', { phone, code, app: bmConfig().app });
+  const res = await call('/auth/verify-otp', { phone, code, app: bmConfig().app, device_key: deviceKey() });
   if (!(await signIn(res.access_token, res.refresh_token))) return SIGNED_OUT();
-  return { ok: true, claims: decodeJwt(access), user_id: res.user_id };
+  return { ok: true, claims: decodeJwt(access), user_id: res.user_id, ...held(res) };
 }
 
 // SINGLE-FLIGHT + cross-instance-safe refresh (20 Oct 2026). The IdP rotates
@@ -236,9 +254,9 @@ export async function registerEmail(email, password, name) {
   return { ok: true, claims: decodeJwt(access), user_id: res.user_id };
 }
 export async function loginEmail(email, password) {
-  const res = await call('/auth/login-email', { email, password, app: bmConfig().app });
+  const res = await call('/auth/login-email', { email, password, app: bmConfig().app, device_key: deviceKey() });
   if (!(await signIn(res.access_token, res.refresh_token))) return SIGNED_OUT();
-  return { ok: true, claims: decodeJwt(access), user_id: res.user_id };
+  return { ok: true, claims: decodeJwt(access), user_id: res.user_id, ...held(res) };
 }
 
 // Google-Authenticator TOTP. 404 = endpoint not deployed (honest `missing`);
@@ -281,9 +299,9 @@ export async function webauthnRegister(email) {
 export async function webauthnLogin(email) {
   const { options, challenge_id } = await call('/auth/webauthn/login-options', email ? { email } : {});
   const response = await startAuthentication({ optionsJSON: options });
-  const res = await call('/auth/webauthn/login-verify', { email: email || undefined, app: bmConfig().app, response, challenge_id });
+  const res = await call('/auth/webauthn/login-verify', { email: email || undefined, app: bmConfig().app, response, challenge_id, device_key: deviceKey() });
   if (!(await signIn(res.access_token, res.refresh_token))) return SIGNED_OUT();
-  return { ok: true, claims: decodeJwt(access), user_id: res.user_id };
+  return { ok: true, claims: decodeJwt(access), user_id: res.user_id, ...held(res) };
 }
 // Passkeys are bound to blockchainmelanesia.com: a page on netlify.app (or another domain) cannot use them.
 export const passkeysAvailable = (host = typeof location !== 'undefined' ? location.hostname : '') =>
