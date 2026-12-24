@@ -165,6 +165,17 @@ writes the message once; the in-app copy exists whether or not WhatsApp could ca
 them after `configureBm()` has run (it runs in `main.jsx` before render, so they're
 correct on first use).
 
+### Update check (kit 1.0) — `kit/bmUpdate.js`, required in every app
+
+An installed app left open in the background stays on its old version for days. This finds the newer one through the app's own `/version.json`.
+Change it HERE, run `node kit/bmUpdate.test.mjs`, then copy it to `src/lib/bmUpdate.js` in every app. In the app:
+
+1. `vite.config.js` writes `/version.json` with `build` (the same text as the app's build stamp) and `min: pkg.minVersion`.
+2. `main.jsx`: `if (import.meta.env.PROD) startUpdateCheck({ current: __BM_APP_VERSION__, auto: false, lang, colour, ink })`.
+   `auto: true` (quiet updates) only where a reload can lose nothing: today Singsing and Sainim. Pass `isBusy` for uploads, recordings and the like.
+3. A hand-written service worker must never answer for `version.json` from its saved copy.
+4. A release old copies must not be used with: set `"minVersion": "x.y.z"` in that app's package.json, no higher than the version being released.
+
 ## Peer dependencies
 The consuming app provides these (all BM apps already have them):
 `react`, `@supabase/supabase-js`, `@simplewebauthn/browser`.
