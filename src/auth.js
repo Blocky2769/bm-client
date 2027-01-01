@@ -130,13 +130,32 @@ export async function requestOtpSms(phone) {
 // Every sign-in method ends here (v1.18.2). The cloud (Supabase) session is made while we wait; if the person logged out in that
 // moment, the logout wins: the half-made cloud session is ended and nothing is saved.
 async function signIn(acc, ref) {
-  gen++; const g = gen; refreshing = null;   // a refresh still on the wire belongs to the old session
+  if (typeof acc !== 'string' || !acc) throw new Error('Could not sign in. Please try again.');   // an answer with no login in it changes nothing
+  gen++; const g = gen; refreshing = null; mfaTicket = null;   // a refresh still on the wire belongs to the old session
   access = acc; refresh = ref;
-  await bmSignIn(acc);   // bridge into a Supabase session before listeners query data
+  const { error } = (await bmSignIn(acc).catch(e => ({ error: e || true }))) || {};   // bridge into a Supabase session before listeners query data
   if (g !== gen) { if (!access) bmSignOut(() => !access); return false; }
+  if (error) {
+    // v2.1.0: a cloud sign-in that fails leaves the LAST person's cloud session in storage: this one would read and write as them.
+    await bmSignOut(() => g === gen);
+    if (g !== gen) return false;
+    if (bmConfig().requireDbSession) {
+      endHere();
+      revokeAtIdp(ref, null, false);
+      throw new Error('Could not open your account. Please try again.');
+    }
+  }
   markActivity();        // start the idle clock for this session
   persist(); notify();
   return true;
+}
+// The BM sign-in on this device is over without the person asking (BM ID refused to renew it). v2.1.0: in bridge mode the cloud
+// session was made FROM it, so it ends too; it used to live on, renewing itself. Redirect-mode apps own their cloud session.
+function endHere() {
+  gen++; access = null; refresh = null; refreshing = null;
+  if (bmConfig().mode === 'bridge') bmSignOut(() => !access);
+  persist(); notify();
+  return null;
 }
 const SIGNED_OUT = () => ({ ok: false, error: 'signed_out' });
 
@@ -180,7 +199,7 @@ function stale(g, res) {
 }
 function doRefresh() {
   if (refreshing) return refreshing;
-  if (!refresh) { access = null; persist(); return Promise.resolve(null); }
+  if (!refresh) return Promise.resolve(endHere());
   const g = gen;
   const p = (async () => {
     const used = refresh;
@@ -212,7 +231,7 @@ function doRefresh() {
         }
       } catch { /* fall through */ }
       if (!refused(err)) return null;   // no signal / IdP down: the sign-in stays, there is just no fresh token right now
-      access = null; refresh = null; persist(); notify(); return null;
+      return endHere();
     } finally { if (refreshing === p) refreshing = null; }   // a logout may already have let a newer refresh start
   })();
   refreshing = p;
@@ -221,7 +240,7 @@ function doRefresh() {
 // One retry with tokens adopted from another instance (never recurses further:
 // a second failure falls through to the signed-out state above).
 async function doRefreshAgain(g) {
-  if (!refresh) { access = null; persist(); return null; }
+  if (!refresh) return endHere();
   try {
     const res = await call('/auth/refresh', { refresh_token: refresh });
     if (!goodPair(res)) throw unreadable();
@@ -231,7 +250,7 @@ async function doRefreshAgain(g) {
   } catch (err) {
     if (g !== gen) return null;
     if (!refused(err)) return null;
-    access = null; refresh = null; persist(); notify(); return null;
+    return endHere();
   }
 }
 
@@ -253,8 +272,21 @@ export async function registerEmail(email, password, name) {
   if (!(await signIn(res.access_token, res.refresh_token))) return SIGNED_OUT();
   return { ok: true, claims: decodeJwt(access), user_id: res.user_id };
 }
+// v2.1.0 (BM ID 1.28.0): an account with an Authenticator may get no login yet, only a ticket for its 6-digit code. Then this resolves
+// { ok: false, error: 'mfa_required', mfa_required: true } and nobody is signed in: ask for the code and call verifyTotp(code), which signs
+// them in. The ticket stays in memory only.
+let mfaTicket = null;
 export async function loginEmail(email, password) {
+  ensureRestored();
+  const g = gen;
   const res = await call('/auth/login-email', { email, password, app: bmConfig().app, device_key: deviceKey() });
+  if (g !== gen) { revokeAtIdp(res.refresh_token, null, false); return SIGNED_OUT(); }   // logged out, or someone signed in, while this was on its way
+  if (res.mfa_required) {
+    if (typeof res.mfa_token !== 'string' || !res.mfa_token) throw new Error('Could not sign in. Please try again.');
+    if (access || refresh) logout();   // whoever was signed in here before is not this person
+    gen++; mfaTicket = res.mfa_token;
+    return { ok: false, error: 'mfa_required', mfa_required: true, ...held(res) };
+  }
   if (!(await signIn(res.access_token, res.refresh_token))) return SIGNED_OUT();
   return { ok: true, claims: decodeJwt(access), user_id: res.user_id, ...held(res) };
 }
@@ -265,8 +297,17 @@ export async function enrolTotp(currentCode) {
   return call('/mfa/totp/enrol', currentCode ? { code: currentCode } : {}, { authorization: 'Bearer ' + access });
 }
 export async function verifyTotp(code) {
+  const t = mfaTicket, g = gen;
   try {
-    const res = await call('/mfa/totp/verify', { code }, { authorization: 'Bearer ' + access });
+    const res = await call('/mfa/totp/verify', { code }, { authorization: 'Bearer ' + (t || access) });
+    if (g !== gen) { revokeAtIdp(res.refresh_token, null, false); return SIGNED_OUT(); }   // logged out (or someone else signed in) meanwhile
+    if (t) {
+      // the ticket is used up: if the sign-in cannot be finished, the password comes first again
+      const done = await signIn(res.access_token, res.refresh_token).catch(e => { mfaTicket = null; return e; });
+      if (done instanceof Error) return { ok: false, expired: true, error: done.message };
+      return done ? { ok: true, ...held(res) } : SIGNED_OUT();
+    }
+    if (typeof res.access_token !== 'string' || !res.access_token) return { ok: false, error: 'Could not sign in. Please try again.' };
     gen++; access = res.access_token; refresh = res.refresh_token; markActivity(); persist(); notify();
     return { ok: true };
   } catch (e) {
@@ -278,6 +319,7 @@ export async function verifyTotp(code) {
     // the login button on "Checking…" forever (found live by Chris in Dinau
     // Buk, 30 Sep 2026). verifyTotp now NEVER throws: callers branch on the
     // returned shape and their existing else-path shows "wrong code".
+    if (e.status === 401 && t && e.message !== 'bad_totp_code') { if (mfaTicket === t) mfaTicket = null; return { ok: false, expired: true, error: 'signed_out' }; }   // five minutes are over: the password again
     if (e.status === 401) return { ok: false, badCode: true };
     return { ok: false, error: e.message || 'network error' };
   }
@@ -322,11 +364,12 @@ export async function approveQrPairing(pairingId) {
 export function adoptBmTokens(acc, ref) {
   ensureRestored();
   if (!acc || acc === access) return;
-  gen++; refreshing = null; access = acc; if (ref) refresh = ref;
+  gen++; refreshing = null; mfaTicket = null; access = acc; if (ref) refresh = ref;
   markActivity(); persist(); notify();
 }
 export function dropBmTokens() {
   ensureRestored();
+  if (mfaTicket) { mfaTicket = null; gen++; }   // a code check still on its way must not sign anyone in
   if (!access && !refresh) return;
   gen++; refreshing = null; access = null; refresh = null; persist(); notify();
 }
@@ -345,6 +388,6 @@ function revokeAtIdp(rt, at, all) {
     }).catch(() => { /* offline / old IdP */ });
   } catch { /* never block a logout */ }
 }
-export function logout() { gen++; refreshing = null; const rt = refresh; revokeAtIdp(rt, null, false); access = null; refresh = null; bmSignOut(() => !access); clearActivity(); persist(); notify(); }
+export function logout() { gen++; refreshing = null; mfaTicket = null; const rt = refresh; revokeAtIdp(rt, null, false); access = null; refresh = null; bmSignOut(() => !access); clearActivity(); persist(); notify(); }
 // "Sign out everywhere" (a lost or borrowed phone): revokes EVERY refresh token of this person at the IdP, then signs out here.
-export function logoutEverywhere() { gen++; refreshing = null; const rt = refresh, at = access; revokeAtIdp(rt, at, true); access = null; refresh = null; bmSignOut(() => !access, 'global'); clearActivity(); persist(); notify(); }
+export function logoutEverywhere() { gen++; refreshing = null; mfaTicket = null; const rt = refresh, at = access; revokeAtIdp(rt, at, true); access = null; refresh = null; bmSignOut(() => !access, 'global'); clearActivity(); persist(); notify(); }

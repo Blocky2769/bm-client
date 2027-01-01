@@ -84,6 +84,10 @@ const res = await verifyOtp(phone, code);
 if (!res.ok) { setBusy(false); return showSignIn(); }   // 'signed_out': start again, no error message
 ```
 
+Since v2.1.0, `loginEmail` can also resolve `{ ok: false, error: 'mfa_required', mfa_required: true }`: the password was right, nobody is
+signed in yet, and the account's 6-digit Authenticator code comes next. Show the code field and call `verifyTotp(code)`; on
+`{ expired: true }` go back to the password (show `error` unless it is `signed_out`). BM ID only answers this way for apps named in its `BM_MFA_FIRST_APPS`.
+
 Worked example: Konekt [PR #3](https://github.com/Blocky2769/konekt-app/pull/3) handles it in 7 places (`src/auth.jsx`,
 `src/agentAuth.jsx`, `src/components/VerifyPhone.jsx`, the captive portal and the buyer screens). Check this when you bump an
 app to v1.18.2 or later.
