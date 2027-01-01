@@ -6,7 +6,7 @@ import { createClient } from '@supabase/supabase-js';
 // no `import.meta.env`, and no per-app env-var-name differences (Konekt uses
 // VITE_SUPABASE_ANON_KEY, others VITE_SUPABASE_KEY — the app resolves that and
 // hands us the value).
-let cfg = { app: '', provider: '', mode: 'bridge', version: '', idleTimeoutMs: 3600000, idpUrl: '', supabaseUrl: '', supabaseKey: '', noticesTable: 'bm_notices', payHosts: [] };
+let cfg = { app: '', provider: '', mode: 'bridge', version: '', idleTimeoutMs: 3600000, idpUrl: '', requireDbSession: false, supabaseUrl: '', supabaseKey: '', noticesTable: 'bm_notices', payHosts: [] };
 
 // Live bindings — consumers `import { supabase, isBM, … }` and see these update
 // after configureBm() runs (ESM live bindings). configureBm() is called in the
@@ -47,6 +47,9 @@ export function configureBm(c = {}) {
     // resets it. Pass 0 to disable. Default 1 hour.
     idleTimeoutMs: c.idleTimeoutMs ?? cfg.idleTimeoutMs ?? 3600000,
     idpUrl:      norm(c.idpUrl),
+    // v2.1.0, bridge mode: true = a sign-in whose cloud (Supabase) part fails is a failed sign-in (the call throws). Off by default,
+    // because some apps work without a cloud session.
+    requireDbSession: c.requireDbSession ?? cfg.requireDbSession ?? false,
     // In-app messages table (@bm/client/notices). Every app uses the same
     // shape (sql/bm_notices.sql); pass a name only if the app calls it something else.
     noticesTable: c.noticesTable || cfg.noticesTable || 'bm_notices',
@@ -121,6 +124,7 @@ export function bmConfig() { return cfg; }
 export async function bmSignIn(bmToken) {
   if (cfg.mode === 'accessToken') return { error: null };  // no session bridge in accessToken mode
   if (cfg.mode === 'redirect') return { error: null };     // login IS the redirect — see oidc.js signInWithBM()
+  if (!supabase && cfg.requireDbSession) return { error: new Error('no database is set up') };
   if (!supabase || !bmToken) return { error: null };
   const { error } = await supabase.auth.signInWithIdToken({ provider: cfg.provider, token: bmToken });
   if (error) console.error('[bm/client] signInWithIdToken failed:', error.message);
