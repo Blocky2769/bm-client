@@ -74,7 +74,6 @@ saved and the sign-in call tells you so instead of reporting success. Since v1.1
 
 - `verifyOtp`, `loginEmail`, `registerEmail`, `webauthnLogin`, `webauthnRegister` can resolve
   `{ ok: false, error: 'signed_out' }` (before, they only ever resolved `{ ok: true, … }` or threw).
-- `pollQrPairing` resolves `false` in the same case.
 
 What each app must do: treat it as "not signed in" and **show the sign-in screen again** — clear the "Checking…" spinner,
 don't show an error, don't navigate as if the person were signed in. Code that only checks for a thrown error, or reads
@@ -164,6 +163,14 @@ writes the message once; the in-app copy exists whether or not WhatsApp could ca
 `supabase`, `isBM`, `isSupabase`, `isVoucherEnabled` are **live bindings** — read
 them after `configureBm()` has run (it runs in `main.jsx` before render, so they're
 correct on first use).
+
+### QR sign-in (v2.0.0) — `src/qr.js` + `src/qrHooks.js`
+Change them HERE, run `node --test src/qr.test.mjs`, then copy both files to `src/lib/` in each app that carries its own copy.
+```jsx
+const qr = useQrSignIn(bm, method === 'qr', () => afterLogin());   // the sign-in screen: draw qr.step 'loading' | 'scan' | 'code' | 'ended'
+const ok = useQrApprove(bm, pid);                                  // /pair on the signed-in phone: 'ask' | 'busy' | 'code' | 'finished'
+const q = qrText(lang);                                            // every sentence, in English and Tok Pisin
+```
 
 ### Update check (kit 1.0) — `kit/bmUpdate.js`, required in every app
 
