@@ -17,6 +17,8 @@ export {
 } from './config.js';
 
 export * from './auth.js';      // OTP, email, TOTP, WebAuthn, QR, getToken, onAuthChange, currentClaims, lastKnownClaims, setBmName, decodeJwt, logout
+export * from './qr.js';        // QR sign-in with a typed code: startPairing, waitForApproval, sendCode, approvePairing, qrText
+export { useQrSignIn, useQrApprove } from './qrHooks.js';   // ...and its two screens' state
 export * from './oidc.js';      // mode:'redirect' — signInWithBM, currentSession, currentBmUid, bmUserFromSession, onSessionChange
 export * from './voucher.js';   // myVouchers, transferVoucher, cashoutVoucher, BUNDLE_LABELS, fmtRemaining, fmtBytes
 export * from './wallet.js';    // balance, payeeBalance, pay, redeemVoucher, bankTopUp, bankTopUpDeposits

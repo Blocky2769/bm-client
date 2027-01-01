@@ -309,26 +309,7 @@ export const passkeysAvailable = (host = typeof location !== 'undefined' ? locat
 // The IdP's hosted page where a signed-in person adds a passkey to their account (needs a fresh code sign-in there).
 export const passkeyAddUrl = () => `${bmConfig().idpUrl.replace(/\/$/, '')}/passkey`;
 
-// QR device-link: an unauthenticated device starts + polls; an authenticated
-// device (on /pair) approves.
-export async function startQrPairing() {
-  const res = await call('/auth/qr/start', { app: bmConfig().app });
-  return { pairingId: res.pairing_id, qrValue: `${window.location.origin}/pair?pid=${res.pairing_id}`, expiresIn: res.expires_in };
-}
-export async function pollQrPairing(pairingId, { intervalMs = 2000, timeoutMs = 120000, signal } = {}) {
-  const started = Date.now();
-  while (Date.now() - started < timeoutMs) {
-    if (signal?.aborted) return false;
-    const r = await fetch(`${bmConfig().idpUrl}/auth/qr/poll?pairing_id=${encodeURIComponent(pairingId)}&app=${bmConfig().app}`);
-    if (r.status === 404) return false; // expired
-    const data = await r.json().catch(() => ({}));
-    if (data.status === 'approved') {
-      return signIn(data.access_token, data.refresh_token);
-    }
-    await new Promise(res => setTimeout(res, intervalMs));
-  }
-  return false;
-}
+// QR sign-in, the phone's side: answers { ok, code } - the code to type on the waiting device. The rest is in qr.js + qrHooks.js.
 export async function approveQrPairing(pairingId) {
   if (!access) return { ok: false, error: 'not_logged_in' };
   return call('/auth/qr/approve', { pairing_id: pairingId }, { authorization: 'Bearer ' + access });
